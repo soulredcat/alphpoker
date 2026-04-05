@@ -1,0 +1,153 @@
+Contract PlayerDeposit(
+    tableKey: ByteVec,
+    playerAddress: Address,
+    acceptedTokenId: ByteVec,
+    backendAuthority: Address,
+    mut depositedFunds: U256,
+    mut authorizedWithdrawalAmount: U256,
+    mut activeWithdrawalId: ByteVec,
+    mut withdrawalAuthorized: Bool,
+    mut active: Bool
+) {
+
+    event DepositFunded(player: Address, depositId: ByteVec, amount: U256)
+    event WithdrawalAuthorized(by: Address, withdrawalId: ByteVec, amount: U256)
+    event WithdrawalClaimed(player: Address, withdrawalId: ByteVec, amount: U256)
+    event DepositClosed(closedBy: Address)
+
+    enum ErrorCodes {
+        InvalidAuthority = 0
+        InvalidPlayer = 1
+        InvalidAmount = 2
+        DepositClosed = 3
+        InsufficientDepositedFunds = 4
+        AuthorizationMissing = 5
+        AuthorizationConflict = 6
+        DepositNotEmpty = 7
+        AuthorizationStillActive = 8
+    }
+
+    pub fn getTableKey() -> ByteVec {
+        return tableKey
+    }
+
+    pub fn getPlayerAddress() -> Address {
+        return playerAddress
+    }
+
+    pub fn getAcceptedTokenId() -> ByteVec {
+        return acceptedTokenId
+    }
+
+    pub fn getBackendAuthority() -> Address {
+        return backendAuthority
+    }
+
+    pub fn getDepositedFunds() -> U256 {
+        return depositedFunds
+    }
+
+    pub fn getAuthorizedWithdrawalAmount() -> U256 {
+        return authorizedWithdrawalAmount
+    }
+
+    pub fn getActiveWithdrawalId() -> ByteVec {
+        return activeWithdrawalId
+    }
+
+    pub fn hasAuthorizedWithdrawal() -> Bool {
+        return withdrawalAuthorized
+    }
+
+    pub fn isActive() -> Bool {
+        return active
+    }
+
+    @using(preapprovedAssets = true, payToContractOnly = true, updateFields = true)
+    pub fn fundDeposit(depositId: ByteVec, amount: U256) -> () {
+        requireActive()
+        requirePlayerCaller()
+        requirePositiveAmount(amount)
+
+        transferTokenToSelf!(playerAddress, acceptedTokenId, amount)
+        depositedFunds = depositedFunds + amount
+
+        emit DepositFunded(playerAddress, depositId, amount)
+    }
+
+    @using(updateFields = true)
+    pub fn authorizeWithdrawal(withdrawalId: ByteVec, amount: U256) -> () {
+        requireActive()
+        requireBackendAuthority()
+        requirePositiveAmount(amount)
+        assert!(amount <= depositedFunds, ErrorCodes.InsufficientDepositedFunds)
+        assert!(
+            !withdrawalAuthorized
+                || (activeWithdrawalId == withdrawalId && authorizedWithdrawalAmount == amount),
+            ErrorCodes.AuthorizationConflict
+        )
+
+        let caller = externalCallerAddress!()
+
+        activeWithdrawalId = withdrawalId
+        authorizedWithdrawalAmount = amount
+        withdrawalAuthorized = true
+
+        emit WithdrawalAuthorized(caller, withdrawalId, amount)
+    }
+
+    @using(assetsInContract = true, updateFields = true)
+    pub fn claimAuthorizedWithdrawal(withdrawalId: ByteVec) -> () {
+        requireActive()
+        requirePlayerCaller()
+        assert!(withdrawalAuthorized, ErrorCodes.AuthorizationMissing)
+        assert!(activeWithdrawalId == withdrawalId, ErrorCodes.AuthorizationConflict)
+        assert!(authorizedWithdrawalAmount > 0, ErrorCodes.AuthorizationMissing)
+        assert!(
+            authorizedWithdrawalAmount <= depositedFunds,
+            ErrorCodes.InsufficientDepositedFunds
+        )
+
+        let amount = authorizedWithdrawalAmount
+        transferTokenFromSelf!(playerAddress, acceptedTokenId, amount)
+
+        depositedFunds = depositedFunds - amount
+        authorizedWithdrawalAmount = 0
+        withdrawalAuthorized = false
+
+        emit WithdrawalClaimed(playerAddress, withdrawalId, amount)
+    }
+
+    @using(updateFields = true)
+    pub fn closeDeposit() -> () {
+        requireBackendAuthority()
+        requireActive()
+        assert!(!withdrawalAuthorized, ErrorCodes.AuthorizationStillActive)
+        assert!(depositedFunds == 0, ErrorCodes.DepositNotEmpty)
+
+        let caller = externalCallerAddress!()
+
+        active = false
+
+        emit DepositClosed(caller)
+    }
+
+    fn requireBackendAuthority() -> () {
+        checkCaller!(externalCallerAddress!() == backendAuthority, ErrorCodes.InvalidAuthority)
+    }
+
+    fn requirePlayerCaller() -> () {
+        checkCaller!(
+            externalCallerAddress!() == playerAddress && isAssetAddress!(externalCallerAddress!()),
+            ErrorCodes.InvalidPlayer
+        )
+    }
+
+    fn requirePositiveAmount(amount: U256) -> () {
+        assert!(amount > 0, ErrorCodes.InvalidAmount)
+    }
+
+    fn requireActive() -> () {
+        assert!(active, ErrorCodes.DepositClosed)
+    }
+}

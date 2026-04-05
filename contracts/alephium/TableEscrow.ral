@@ -1,0 +1,100 @@
+Contract TableEscrow(
+    tableKey: ByteVec,
+    acceptedTokenId: ByteVec,
+    backendAuthority: Address,
+    mut lockedFunds: U256,
+    mut active: Bool
+) {
+
+    event PlayerDepositLocked(player: Address, depositId: ByteVec, amount: U256)
+    event EscrowReleased(by: Address, to: Address, releaseId: ByteVec, amount: U256)
+    event EscrowClosed(closedBy: Address)
+
+    enum ErrorCodes {
+        InvalidAuthority = 0
+        InvalidPlayer = 1
+        InvalidAmount = 2
+        EscrowClosed = 3
+        InsufficientLockedFunds = 4
+        InvalidRecipient = 5
+        EscrowNotEmpty = 6
+    }
+
+    pub fn getTableKey() -> ByteVec {
+        return tableKey
+    }
+
+    pub fn getAcceptedTokenId() -> ByteVec {
+        return acceptedTokenId
+    }
+
+    pub fn getBackendAuthority() -> Address {
+        return backendAuthority
+    }
+
+    pub fn getLockedFunds() -> U256 {
+        return lockedFunds
+    }
+
+    pub fn isActive() -> Bool {
+        return active
+    }
+
+    @using(preapprovedAssets = true, payToContractOnly = true, updateFields = true)
+    pub fn lockPlayerDeposit(depositId: ByteVec, amount: U256) -> () {
+        requireActive()
+        requirePlayerCaller()
+        requirePositiveAmount(amount)
+
+        let player = externalCallerAddress!()
+        transferTokenToSelf!(player, acceptedTokenId, amount)
+        lockedFunds = lockedFunds + amount
+
+        emit PlayerDepositLocked(player, depositId, amount)
+    }
+
+    @using(assetsInContract = true, updateFields = true)
+    pub fn releaseEscrow(to: Address, releaseId: ByteVec, amount: U256) -> () {
+        requireActive()
+        requireBackendAuthority()
+        requirePositiveAmount(amount)
+        assert!(to != selfAddress!(), ErrorCodes.InvalidRecipient)
+        assert!(amount <= lockedFunds, ErrorCodes.InsufficientLockedFunds)
+
+        let caller = externalCallerAddress!()
+
+        transferTokenFromSelf!(to, acceptedTokenId, amount)
+        lockedFunds = lockedFunds - amount
+
+        emit EscrowReleased(caller, to, releaseId, amount)
+    }
+
+    @using(updateFields = true)
+    pub fn closeEscrow() -> () {
+        requireBackendAuthority()
+        requireActive()
+        assert!(lockedFunds == 0, ErrorCodes.EscrowNotEmpty)
+
+        let caller = externalCallerAddress!()
+
+        active = false
+
+        emit EscrowClosed(caller)
+    }
+
+    fn requireBackendAuthority() -> () {
+        checkCaller!(externalCallerAddress!() == backendAuthority, ErrorCodes.InvalidAuthority)
+    }
+
+    fn requirePlayerCaller() -> () {
+        checkCaller!(isAssetAddress!(externalCallerAddress!()), ErrorCodes.InvalidPlayer)
+    }
+
+    fn requirePositiveAmount(amount: U256) -> () {
+        assert!(amount > 0, ErrorCodes.InvalidAmount)
+    }
+
+    fn requireActive() -> () {
+        assert!(active, ErrorCodes.EscrowClosed)
+    }
+}

@@ -1,0 +1,141 @@
+struct SettlementInstruction {
+    handNumber: U256,
+    recipient: Address,
+    amount: U256
+}
+
+Contract SettlementRelease(
+    tableKey: ByteVec,
+    acceptedTokenId: ByteVec,
+    backendAuthority: Address,
+    mut availableFunds: U256,
+    mut active: Bool
+) {
+    mapping[ByteVec, SettlementInstruction] executedInstructions
+
+    event SettlementPoolFunded(from: Address, fundingId: ByteVec, amount: U256)
+    event SettlementReleased(
+        by: Address,
+        to: Address,
+        releaseId: ByteVec,
+        handNumber: U256,
+        amount: U256
+    )
+    event SettlementReplayAccepted(by: Address, releaseId: ByteVec, handNumber: U256)
+    event SettlementClosed(closedBy: Address)
+
+    enum ErrorCodes {
+        InvalidAuthority = 0
+        InvalidAmount = 1
+        ReleaseClosed = 2
+        InsufficientAvailableFunds = 3
+        InvalidRecipient = 4
+        ReleaseConflict = 5
+        ReleaseNotEmpty = 6
+        InvalidFundingSource = 7
+    }
+
+    pub fn getTableKey() -> ByteVec {
+        return tableKey
+    }
+
+    pub fn getAcceptedTokenId() -> ByteVec {
+        return acceptedTokenId
+    }
+
+    pub fn getBackendAuthority() -> Address {
+        return backendAuthority
+    }
+
+    pub fn getAvailableFunds() -> U256 {
+        return availableFunds
+    }
+
+    pub fn hasExecutedRelease(releaseId: ByteVec) -> Bool {
+        return executedInstructions.contains!(releaseId)
+    }
+
+    pub fn isActive() -> Bool {
+        return active
+    }
+
+    @using(preapprovedAssets = true, payToContractOnly = true, updateFields = true)
+    pub fn fundReleasePool(fundingId: ByteVec, amount: U256) -> () {
+        requireActive()
+        requireFundingSource()
+        requirePositiveAmount(amount)
+
+        let funder = externalCallerAddress!()
+        transferTokenToSelf!(funder, acceptedTokenId, amount)
+        availableFunds = availableFunds + amount
+
+        emit SettlementPoolFunded(funder, fundingId, amount)
+    }
+
+    @using(assetsInContract = true, updateFields = true)
+    pub fn releaseSettlement(to: Address, releaseId: ByteVec, handNumber: U256, amount: U256) -> () {
+        requireActive()
+        requireBackendAuthority()
+        requirePositiveAmount(amount)
+        assert!(to != selfAddress!(), ErrorCodes.InvalidRecipient)
+
+        let caller = externalCallerAddress!()
+
+        if (executedInstructions.contains!(releaseId)) {
+            let existing = executedInstructions[releaseId]
+            assert!(
+                existing.handNumber == handNumber
+                    && existing.recipient == to
+                    && existing.amount == amount,
+                ErrorCodes.ReleaseConflict
+            )
+
+            emit SettlementReplayAccepted(caller, releaseId, existing.handNumber)
+            return
+        }
+
+        assert!(amount <= availableFunds, ErrorCodes.InsufficientAvailableFunds)
+
+        transferTokenFromSelf!(to, acceptedTokenId, amount)
+        availableFunds = availableFunds - amount
+        executedInstructions.insert!(
+            releaseId,
+            SettlementInstruction {
+                handNumber: handNumber,
+                recipient: to,
+                amount: amount
+            }
+        )
+
+        emit SettlementReleased(caller, to, releaseId, handNumber, amount)
+    }
+
+    @using(updateFields = true)
+    pub fn closeReleasePool() -> () {
+        requireBackendAuthority()
+        requireActive()
+        assert!(availableFunds == 0, ErrorCodes.ReleaseNotEmpty)
+
+        let caller = externalCallerAddress!()
+
+        active = false
+
+        emit SettlementClosed(caller)
+    }
+
+    fn requireBackendAuthority() -> () {
+        checkCaller!(externalCallerAddress!() == backendAuthority, ErrorCodes.InvalidAuthority)
+    }
+
+    fn requireFundingSource() -> () {
+        checkCaller!(externalCallerAddress!() != selfAddress!(), ErrorCodes.InvalidFundingSource)
+    }
+
+    fn requirePositiveAmount(amount: U256) -> () {
+        assert!(amount > 0, ErrorCodes.InvalidAmount)
+    }
+
+    fn requireActive() -> () {
+        assert!(active, ErrorCodes.ReleaseClosed)
+    }
+}
